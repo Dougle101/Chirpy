@@ -1,15 +1,22 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"sync/atomic"
+
+	"github.com/Dougle101/Chirpy/internal/database"
+	"github.com/joho/godotenv"
+	_ "github.com/lib/pq"
 )
 
 type apiConfig struct {
 	fileserverHits atomic.Int32
+	queries        *database.Queries
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -25,7 +32,19 @@ func (cfg *apiConfig) handlerReset(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	cfg := apiConfig{}
+	err := godotenv.Load()
+	if err != nil {
+		log.Fatalf("Error loading .env file: %s", err)
+	}
+
+	dbURL := os.Getenv("DB_URL")
+	db, err := sql.Open("postgres", dbURL)
+	if err != nil {
+		log.Fatalf("Error accessing database: %s", err)
+	}
+
+	dbQueries := database.New(db)
+	cfg := apiConfig{queries: dbQueries}
 	ServeMux := http.NewServeMux()
 	ServeMux.Handle("/app/", cfg.middlewareMetricsInc(http.StripPrefix("/app/", http.FileServer(http.Dir(".")))))
 	ServeMux.HandleFunc("GET /api/healthz", handlerHealthz)
@@ -33,9 +52,9 @@ func main() {
 	ServeMux.HandleFunc("POST /admin/reset", cfg.handlerReset)
 	ServeMux.HandleFunc("POST /api/validate_chirp", handlerValidateChirp)
 	srv := http.Server{Addr: ":8080", Handler: ServeMux}
-	err := srv.ListenAndServe()
+	err = srv.ListenAndServe()
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("Error during Listen and Serve: %s", err)
 	}
 }
 
