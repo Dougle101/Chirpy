@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"os"
 	"sync/atomic"
+	"time"
 
 	"github.com/Dougle101/Chirpy/internal/database"
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	_ "github.com/lib/pq"
 )
@@ -17,6 +19,7 @@ import (
 type apiConfig struct {
 	fileserverHits atomic.Int32
 	queries        *database.Queries
+	platform       string
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -27,6 +30,16 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 }
 
 func (cfg *apiConfig) handlerReset(w http.ResponseWriter, r *http.Request) {
+	if cfg.platform != "dev" {
+		respondWithError(w, 403, "Access Denied", fmt.Errorf("Feature only available in dev environment"))
+		return
+	}
+
+	err := cfg.queries.ResetUsers(r.Context())
+	if err != nil {
+		respondWithError(w, 500, "Error resetting users", err)
+		return
+	}
 	cfg.fileserverHits.Store(0)
 	w.WriteHeader(200)
 }
@@ -44,13 +57,14 @@ func main() {
 	}
 
 	dbQueries := database.New(db)
-	cfg := apiConfig{queries: dbQueries}
+	cfg := apiConfig{queries: dbQueries, platform: os.Getenv("PLATFORM")}
 	ServeMux := http.NewServeMux()
 	ServeMux.Handle("/app/", cfg.middlewareMetricsInc(http.StripPrefix("/app/", http.FileServer(http.Dir(".")))))
 	ServeMux.HandleFunc("GET /api/healthz", handlerHealthz)
 	ServeMux.HandleFunc("GET /admin/metrics", cfg.handlerHits)
 	ServeMux.HandleFunc("POST /admin/reset", cfg.handlerReset)
 	ServeMux.HandleFunc("POST /api/validate_chirp", handlerValidateChirp)
+	ServeMux.HandleFunc("POST /api/users", cfg.handlerCreateUser)
 	srv := http.Server{Addr: ":8080", Handler: ServeMux}
 	err = srv.ListenAndServe()
 	if err != nil {
@@ -73,6 +87,47 @@ func (cfg *apiConfig) handlerHits(wrt http.ResponseWriter, req *http.Request) {
     <p>Chirpy has been visited %d times!</p>
   </body>
 </html>`, cfg.fileserverHits.Load()))
+}
+
+func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, req *http.Request) {
+	type parameters struct {
+		Email string `json:"email"`
+	}
+
+	type responseBody struct {
+		ID         uuid.UUID `json:"id"`
+		Created_at time.Time `json:"created_at"`
+		Updated_at time.Time `json:"updated_at"`
+		Email      string    `json:"email"`
+	}
+
+	dec := json.NewDecoder(req.Body)
+	params := parameters{}
+
+	err := dec.Decode(&params)
+	if err != nil {
+		respondWithError(w, 400, "Failed to decode request JSON", err)
+		return
+	}
+
+	if len(params.Email) < 5 {
+		respondWithError(w, 400, "Please provide valid email address", fmt.Errorf("Format: A@B.C, detected length: %d", len(params.Email)))
+		return
+	}
+
+	user, err := cfg.queries.CreateUser(req.Context(), params.Email)
+	if err != nil {
+		respondWithError(w, 500, "Failed to create user", err)
+		return
+	}
+
+	res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.CreatedAt, Email: user.Email})
+	if err != nil {
+		respondWithError(w, 500, "Error encoding response body", err)
+		return
+	}
+
+	respondWithJSON(w, 201, res)
 }
 
 func handlerValidateChirp(w http.ResponseWriter, req *http.Request) {
