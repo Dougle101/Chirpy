@@ -63,8 +63,8 @@ func main() {
 	ServeMux.HandleFunc("GET /api/healthz", handlerHealthz)
 	ServeMux.HandleFunc("GET /admin/metrics", cfg.handlerHits)
 	ServeMux.HandleFunc("POST /admin/reset", cfg.handlerReset)
-	ServeMux.HandleFunc("POST /api/validate_chirp", handlerValidateChirp)
 	ServeMux.HandleFunc("POST /api/users", cfg.handlerCreateUser)
+	ServeMux.HandleFunc("POST /api/chirps", cfg.handlerCreateChirp)
 	srv := http.Server{Addr: ":8080", Handler: ServeMux}
 	err = srv.ListenAndServe()
 	if err != nil {
@@ -130,13 +130,18 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, req *http.Request
 	respondWithJSON(w, 201, res)
 }
 
-func handlerValidateChirp(w http.ResponseWriter, req *http.Request) {
+func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, req *http.Request) {
 	type parameters struct {
-		Body string `json:"body"`
+		Body string    `json:"body"`
+		ID   uuid.UUID `json:"user_id"`
 	}
 
 	type responseBody struct {
-		Body string `json:"cleaned_body"`
+		ID        uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Body      string    `json:"body"`
+		UserID    uuid.UUID `json:"user_id"`
 	}
 
 	dec := json.NewDecoder(req.Body)
@@ -153,11 +158,18 @@ func handlerValidateChirp(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	resp, err := json.Marshal(responseBody{Body: censorChirp(params.Body)})
+	params.Body = censorChirp(params.Body)
+	chirp, err := cfg.queries.CreateChirp(req.Context(), database.CreateChirpParams{Body: params.Body, UserID: params.ID})
+	if err != nil {
+		respondWithError(w, 500, "Failed to create chirp", err)
+		return
+	}
+
+	resp, err := json.Marshal(responseBody{ID: chirp.ID, CreatedAt: chirp.CreatedAt, UpdatedAt: chirp.UpdatedAt, Body: chirp.Body, UserID: chirp.UserID})
 	if err != nil {
 		respondWithError(w, 500, "Error encoding response body", err)
 		return
 	}
 
-	respondWithJSON(w, 200, resp)
+	respondWithJSON(w, 201, resp)
 }
