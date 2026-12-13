@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -65,6 +66,8 @@ func main() {
 	ServeMux.HandleFunc("POST /admin/reset", cfg.handlerReset)
 	ServeMux.HandleFunc("POST /api/users", cfg.handlerCreateUser)
 	ServeMux.HandleFunc("POST /api/chirps", cfg.handlerCreateChirp)
+	ServeMux.HandleFunc("GET /api/chirps", cfg.handlerGetChirps)
+	ServeMux.HandleFunc("GET /api/chirps/{chirpID}", cfg.handlerChirpID)
 	srv := http.Server{Addr: ":8080", Handler: ServeMux}
 	err = srv.ListenAndServe()
 	if err != nil {
@@ -128,6 +131,69 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, req *http.Request
 	}
 
 	respondWithJSON(w, 201, res)
+}
+
+func (cfg *apiConfig) handlerChirpID(w http.ResponseWriter, req *http.Request) {
+	type responseBody struct {
+		ID        uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Body      string    `json:"body"`
+		UserID    uuid.UUID `json:"user_id"`
+	}
+
+	IDString := req.PathValue("chirpID")
+	chirpID, err := uuid.Parse(IDString)
+	if err != nil {
+		respondWithError(w, 500, "Failed to parse chirp ID", err)
+	}
+
+	chirp, err := cfg.queries.ChirpByID(req.Context(), chirpID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			respondWithError(w, 404, "Chirp not found", fmt.Errorf("No matching ID in database"))
+			return
+		}
+		respondWithError(w, 500, "Failed to fetch chirp from database", err)
+		return
+	}
+
+	res, err := json.Marshal(responseBody{ID: chirp.ID, CreatedAt: chirp.CreatedAt, UpdatedAt: chirp.UpdatedAt, Body: chirp.Body, UserID: chirp.UserID})
+	if err != nil {
+		respondWithError(w, 500, "Failed to encode chirp to JSON", err)
+		return
+	}
+
+	respondWithJSON(w, 200, res)
+}
+
+func (cfg *apiConfig) handlerGetChirps(w http.ResponseWriter, req *http.Request) {
+	type responseChirp struct {
+		ID        uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Body      string    `json:"body"`
+		UserID    uuid.UUID `json:"user_id"`
+	}
+
+	chirps, err := cfg.queries.GetChirps(req.Context())
+	if err != nil {
+		respondWithError(w, 500, "Failed to fetch chirps from database", err)
+		return
+	}
+
+	res := []responseChirp{}
+	for _, chirp := range chirps {
+		res = append(res, responseChirp{ID: chirp.ID, CreatedAt: chirp.CreatedAt, UpdatedAt: chirp.UpdatedAt, Body: chirp.Body, UserID: chirp.UserID})
+	}
+
+	data, err := json.Marshal(res)
+	if err != nil {
+		respondWithError(w, 500, "Failed to encode chirps into JSON", err)
+		return
+	}
+
+	respondWithJSON(w, 200, data)
 }
 
 func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, req *http.Request) {
