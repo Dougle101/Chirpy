@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Dougle101/Chirpy/internal/auth"
 	"github.com/Dougle101/Chirpy/internal/database"
 	"github.com/google/uuid"
 	"github.com/joho/godotenv"
@@ -68,6 +69,7 @@ func main() {
 	ServeMux.HandleFunc("POST /api/chirps", cfg.handlerCreateChirp)
 	ServeMux.HandleFunc("GET /api/chirps", cfg.handlerGetChirps)
 	ServeMux.HandleFunc("GET /api/chirps/{chirpID}", cfg.handlerChirpID)
+	ServeMux.HandleFunc("POST /api/login", cfg.handlerLogin)
 	srv := http.Server{Addr: ":8080", Handler: ServeMux}
 	err = srv.ListenAndServe()
 	if err != nil {
@@ -92,9 +94,10 @@ func (cfg *apiConfig) handlerHits(wrt http.ResponseWriter, req *http.Request) {
 </html>`, cfg.fileserverHits.Load()))
 }
 
-func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, req *http.Request) {
+func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, req *http.Request) {
 	type parameters struct {
-		Email string `json:"email"`
+		Password string `json:"password"`
+		Email    string `json:"email"`
 	}
 
 	type responseBody struct {
@@ -104,6 +107,7 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, req *http.Request
 		Email      string    `json:"email"`
 	}
 
+	/* Decode request body into params struct */
 	dec := json.NewDecoder(req.Body)
 	params := parameters{}
 
@@ -113,23 +117,83 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, req *http.Request
 		return
 	}
 
+	/* Find user from request email */
+	user, err := cfg.queries.UserByEmail(req.Context(), params.Email)
+	if err != nil {
+		respondWithError(w, 401, "Failed to find user", err)
+		return
+	}
+
+	/*Check provided password matches stored password */
+	match, err := auth.CheckPasswordHash(params.Password, user.HashedPassword)
+	if err != nil {
+		respondWithError(w, 500, "Hash failure", err)
+	}
+
+	if match {
+		/* Create the response body for the request; Details of the created user without password */
+		res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.CreatedAt, Email: user.Email})
+		if err != nil {
+			respondWithError(w, 500, "Error encoding response body", err)
+			return
+		}
+		respondWithJSON(w, 200, res)
+		return
+	}
+	respondWithError(w, 401, "Incorrect password", fmt.Errorf("Password hash does not match"))
+}
+
+func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, req *http.Request) {
+	type parameters struct {
+		Password string `json:"password"`
+		Email    string `json:"email"`
+	}
+
+	type responseBody struct {
+		ID         uuid.UUID `json:"id"`
+		Created_at time.Time `json:"created_at"`
+		Updated_at time.Time `json:"updated_at"`
+		Email      string    `json:"email"`
+	}
+
+	/* Decode request body into params struct */
+	dec := json.NewDecoder(req.Body)
+	params := parameters{}
+
+	err := dec.Decode(&params)
+	if err != nil {
+		respondWithError(w, 400, "Failed to decode request JSON", err)
+		return
+	}
+
+	/* Check email is valid format (minimum length: A@B.C) */
 	if len(params.Email) < 5 {
 		respondWithError(w, 400, "Please provide valid email address", fmt.Errorf("Format: A@B.C, detected length: %d", len(params.Email)))
 		return
 	}
 
-	user, err := cfg.queries.CreateUser(req.Context(), params.Email)
+	/* Hash provided password to store in DB */
+	hashed, err := auth.HashPassword(params.Password)
+	if err != nil {
+		respondWithError(w, 500, "Failed parsing password", err)
+		return
+	}
+
+	/*Create a user in the database with provided Email and Hashed Password */
+	user, err := cfg.queries.CreateUser(req.Context(), database.CreateUserParams{HashedPassword: hashed, Email: params.Email})
 	if err != nil {
 		respondWithError(w, 500, "Failed to create user", err)
 		return
 	}
 
+	/* Create the response body for the request; Details of the created user without password */
 	res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.CreatedAt, Email: user.Email})
 	if err != nil {
 		respondWithError(w, 500, "Error encoding response body", err)
 		return
 	}
 
+	/* Send successful response (code 201) */
 	respondWithJSON(w, 201, res)
 }
 
