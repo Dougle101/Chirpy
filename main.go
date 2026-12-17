@@ -22,6 +22,7 @@ type apiConfig struct {
 	fileserverHits atomic.Int32
 	queries        *database.Queries
 	platform       string
+	secret         string
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -59,7 +60,7 @@ func main() {
 	}
 
 	dbQueries := database.New(db)
-	cfg := apiConfig{queries: dbQueries, platform: os.Getenv("PLATFORM")}
+	cfg := apiConfig{queries: dbQueries, platform: os.Getenv("PLATFORM"), secret: os.Getenv("SECRET")}
 	ServeMux := http.NewServeMux()
 	ServeMux.Handle("/app/", cfg.middlewareMetricsInc(http.StripPrefix("/app/", http.FileServer(http.Dir(".")))))
 	ServeMux.HandleFunc("GET /api/healthz", handlerHealthz)
@@ -98,6 +99,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, req *http.Request) {
 	type parameters struct {
 		Password string `json:"password"`
 		Email    string `json:"email"`
+		Expiry   int    `json:"expires_in_seconds"`
 	}
 
 	type responseBody struct {
@@ -105,6 +107,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, req *http.Request) {
 		Created_at time.Time `json:"created_at"`
 		Updated_at time.Time `json:"updated_at"`
 		Email      string    `json:"email"`
+		Token      string    `json:"token"`
 	}
 
 	/* Decode request body into params struct */
@@ -131,8 +134,17 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, req *http.Request) {
 	}
 
 	if match {
-		/* Create the response body for the request; Details of the created user without password */
-		res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.CreatedAt, Email: user.Email})
+		/* Create auth token to maintain login */
+		if params.Expiry == 0 || params.Expiry >= 3600 {
+			params.Expiry = 3600
+		}
+		token, err := auth.MakeJWT(user.ID, cfg.secret, time.Duration(params.Expiry)*time.Second)
+		if err != nil {
+			respondWithError(w, 500, "Failed to create auth token", err)
+		}
+
+		/* Create the response body for the request; Details of the logged in user without password */
+		res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.CreatedAt, Email: user.Email, Token: token})
 		if err != nil {
 			respondWithError(w, 500, "Error encoding response body", err)
 			return
@@ -262,8 +274,7 @@ func (cfg *apiConfig) handlerGetChirps(w http.ResponseWriter, req *http.Request)
 
 func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, req *http.Request) {
 	type parameters struct {
-		Body string    `json:"body"`
-		ID   uuid.UUID `json:"user_id"`
+		Body string `json:"body"`
 	}
 
 	type responseBody struct {
@@ -283,13 +294,25 @@ func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, req *http.Reques
 		return
 	}
 
+	token, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		respondWithError(w, 401, "Authentication failed", err)
+		return
+	}
+
+	userID, err := auth.ValidateJWT(token, cfg.secret)
+	if err != nil {
+		respondWithError(w, 401, "Authentication failed", err)
+		return
+	}
+
 	if len(params.Body) > 140 {
 		respondWithError(w, 400, "Chirp is too long", fmt.Errorf("Length of chirp: %d, maximum 140 characters", len(params.Body)))
 		return
 	}
 
 	params.Body = censorChirp(params.Body)
-	chirp, err := cfg.queries.CreateChirp(req.Context(), database.CreateChirpParams{Body: params.Body, UserID: params.ID})
+	chirp, err := cfg.queries.CreateChirp(req.Context(), database.CreateChirpParams{Body: params.Body, UserID: userID})
 	if err != nil {
 		respondWithError(w, 500, "Failed to create chirp", err)
 		return
