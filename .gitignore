@@ -1,3 +1,4 @@
 .env
 Chirpy
 out
+internal/auth/auth_test.go

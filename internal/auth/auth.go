@@ -2,14 +2,17 @@ package auth
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/alexedwards/argon2id"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 )
 
 func HashPassword(password string) (string, error) {
 	hash, err := argon2id.CreateHash(password, argon2id.DefaultParams)
 	if err != nil {
-		return "", fmt.Errorf("Error hashing password: %s", err)
+		return "", fmt.Errorf("Error hashing password: %w", err)
 	}
 
 	return hash, nil
@@ -18,8 +21,40 @@ func HashPassword(password string) (string, error) {
 func CheckPasswordHash(password string, hash string) (bool, error) {
 	ok, err := argon2id.ComparePasswordAndHash(password, hash)
 	if err != nil {
-		return false, fmt.Errorf("Error comparing password to hash: %s", err)
+		return false, fmt.Errorf("Error comparing password to hash: %w", err)
 	}
 
 	return ok, nil
+}
+
+func MakeJWT(userID uuid.UUID, tokenSecret string, expiresIn time.Duration) (string, error) {
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Issuer: "chirpy-access", IssuedAt: jwt.NewNumericDate(time.Now()), ExpiresAt: jwt.NewNumericDate(time.Now().Add(expiresIn)), Subject: userID.String()})
+	sign, err := token.SignedString([]byte(tokenSecret))
+	if err != nil {
+		return "", fmt.Errorf("Failed to sign token: %w", err)
+	}
+	return sign, nil
+}
+
+func ValidateJWT(tokenString, tokenSecret string) (uuid.UUID, error) {
+	rc := jwt.RegisteredClaims{}
+	/* Parse token from string, validated by secret */
+	token, err := jwt.ParseWithClaims(tokenString, &rc, func(token *jwt.Token) (any, error) {
+		return []byte(tokenSecret), nil
+	})
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("Failed to parse token: %w", err)
+	}
+	/* Get user ID from token */
+	ID, err := token.Claims.GetSubject()
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("Failed to parse subject from token: %w", err)
+	}
+	/* Turn token user ID string into UUID */
+	tokenID, err := uuid.Parse(ID)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("Failed to parse UUID from token string: %w", err)
+	}
+
+	return tokenID, nil
 }
