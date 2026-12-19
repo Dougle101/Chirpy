@@ -99,15 +99,15 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, req *http.Request) {
 	type parameters struct {
 		Password string `json:"password"`
 		Email    string `json:"email"`
-		Expiry   int    `json:"expires_in_seconds"`
 	}
 
 	type responseBody struct {
-		ID         uuid.UUID `json:"id"`
-		Created_at time.Time `json:"created_at"`
-		Updated_at time.Time `json:"updated_at"`
-		Email      string    `json:"email"`
-		Token      string    `json:"token"`
+		ID           uuid.UUID `json:"id"`
+		Created_at   time.Time `json:"created_at"`
+		Updated_at   time.Time `json:"updated_at"`
+		Email        string    `json:"email"`
+		Token        string    `json:"token"`
+		RefreshToken string    `json:"refresh_token"`
 	}
 
 	/* Decode request body into params struct */
@@ -134,17 +134,23 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, req *http.Request) {
 	}
 
 	if match {
-		/* Create auth token to maintain login */
-		if params.Expiry == 0 || params.Expiry >= 3600 {
-			params.Expiry = 3600
-		}
-		token, err := auth.MakeJWT(user.ID, cfg.secret, time.Duration(params.Expiry)*time.Second)
+		/* Create auth token to maintain authorization */
+		token, err := auth.MakeJWT(user.ID, cfg.secret, 3600*time.Second)
 		if err != nil {
 			respondWithError(w, 500, "Failed to create auth token", err)
+			return
+		}
+
+		/* Create refresh token to maintain login */
+		refToken := auth.MakeRefreshToken()
+		_, err = cfg.queries.CreateRefreshToken(req.Context(), database.CreateRefreshTokenParams{Token: refToken, UserID: user.ID, ExpiresAt: time.Now().UTC().Add(time.Second * 3600 * 24 * 60)})
+		if err != nil {
+			respondWithError(w, 500, "Failed to create refresh token", err)
+			return
 		}
 
 		/* Create the response body for the request; Details of the logged in user without password */
-		res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.CreatedAt, Email: user.Email, Token: token})
+		res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.CreatedAt, Email: user.Email, Token: token, RefreshToken: refToken})
 		if err != nil {
 			respondWithError(w, 500, "Error encoding response body", err)
 			return
