@@ -71,6 +71,8 @@ func main() {
 	ServeMux.HandleFunc("GET /api/chirps", cfg.handlerGetChirps)
 	ServeMux.HandleFunc("GET /api/chirps/{chirpID}", cfg.handlerChirpID)
 	ServeMux.HandleFunc("POST /api/login", cfg.handlerLogin)
+	ServeMux.HandleFunc("POST /api/refresh", cfg.handlerRefresh)
+	ServeMux.HandleFunc("POST /api/revoke", cfg.handlerRevoke)
 	srv := http.Server{Addr: ":8080", Handler: ServeMux}
 	err = srv.ListenAndServe()
 	if err != nil {
@@ -93,6 +95,85 @@ func (cfg *apiConfig) handlerHits(wrt http.ResponseWriter, req *http.Request) {
     <p>Chirpy has been visited %d times!</p>
   </body>
 </html>`, cfg.fileserverHits.Load()))
+}
+
+func (cfg *apiConfig) handlerRefresh(w http.ResponseWriter, req *http.Request) {
+	/* Check request header for refresh token */
+	token, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		respondWithError(w, 401, "Failed to validate refresh token", err)
+		return
+	}
+
+	/* Check database for specified token */
+	dbToken, err := cfg.queries.FetchToken(req.Context(), token)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			respondWithError(w, 401, "Failed to validate refresh token", fmt.Errorf("Token not found in database"))
+			return
+		}
+		respondWithError(w, 401, "Failed to validate refresh token", err)
+		return
+	}
+
+	/* Check expiry/revoked status */
+	if dbToken.ExpiresAt.Before(time.Now().UTC()) {
+		respondWithError(w, 401, "Failed to validate refresh token", fmt.Errorf("Token expired"))
+		return
+	}
+
+	if dbToken.RevokedAt.Valid {
+		respondWithError(w, 401, "Failed to validate refresh token", fmt.Errorf("Token has been revoked"))
+		return
+	}
+
+	/* Create new access token */
+	accToken, err := auth.MakeJWT(dbToken.UserID, cfg.secret)
+	if err != nil {
+		respondWithError(w, 500, "Failed to create access token", err)
+		return
+	}
+
+	/* Create response body (Access Token) */
+	type responseBody struct {
+		Token string `json:"token"`
+	}
+	res, err := json.Marshal(responseBody{Token: accToken})
+	if err != nil {
+		respondWithError(w, 500, "Failed to create response body", err)
+		return
+	}
+
+	respondWithJSON(w, 200, res)
+}
+
+func (cfg *apiConfig) handlerRevoke(w http.ResponseWriter, req *http.Request) {
+	/* Check request header for refresh token */
+	token, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		respondWithError(w, 401, "Failed to validate refresh token", err)
+		return
+	}
+
+	/* Check database for specified token */
+	dbToken, err := cfg.queries.FetchToken(req.Context(), token)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			respondWithError(w, 401, "Failed to validate refresh token", fmt.Errorf("Token not found in database"))
+			return
+		}
+		respondWithError(w, 401, "Failed to validate refresh token", err)
+		return
+	}
+
+	/* Revoke token in database */
+	err = cfg.queries.RevokeRefreshToken(req.Context(), dbToken.Token)
+	if err != nil {
+		respondWithError(w, 500, "Failed to revoke refresh token", err)
+		return
+	}
+
+	respondWithJSON(w, 204, []byte{})
 }
 
 func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, req *http.Request) {
@@ -135,7 +216,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, req *http.Request) {
 
 	if match {
 		/* Create auth token to maintain authorization */
-		token, err := auth.MakeJWT(user.ID, cfg.secret, 3600*time.Second)
+		token, err := auth.MakeJWT(user.ID, cfg.secret)
 		if err != nil {
 			respondWithError(w, 500, "Failed to create auth token", err)
 			return
