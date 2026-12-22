@@ -73,6 +73,7 @@ func main() {
 	ServeMux.HandleFunc("POST /api/login", cfg.handlerLogin)
 	ServeMux.HandleFunc("POST /api/refresh", cfg.handlerRefresh)
 	ServeMux.HandleFunc("POST /api/revoke", cfg.handlerRevoke)
+	ServeMux.HandleFunc("PUT /api/users", cfg.handlerUpdateUser)
 	srv := http.Server{Addr: ":8080", Handler: ServeMux}
 	err = srv.ListenAndServe()
 	if err != nil {
@@ -95,6 +96,66 @@ func (cfg *apiConfig) handlerHits(wrt http.ResponseWriter, req *http.Request) {
     <p>Chirpy has been visited %d times!</p>
   </body>
 </html>`, cfg.fileserverHits.Load()))
+}
+
+func (cfg *apiConfig) handlerUpdateUser(w http.ResponseWriter, req *http.Request) {
+	type parameters struct {
+		Password string `json:"password"`
+		Email    string `json:"email"`
+	}
+
+	/* Get and validate Access token from request */
+	tkn, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		respondWithError(w, 401, "Failed to read request header", err)
+		return
+	}
+
+	tknID, err := auth.ValidateJWT(tkn, cfg.secret)
+	if err != nil {
+		respondWithError(w, 401, "Invalid token", err)
+		return
+	}
+
+	/* Get new email and password from request */
+	dec := json.NewDecoder(req.Body)
+	params := parameters{}
+
+	err = dec.Decode(&params)
+	if err != nil {
+		respondWithError(w, 401, "Failed to read request body", err)
+		return
+	}
+
+	/* Hash provided password */
+	hashed, err := auth.HashPassword(params.Password)
+	if err != nil {
+		respondWithError(w, 500, "Failed to hash password", err)
+		return
+	}
+
+	/* Update the user in the database */
+	user, err := cfg.queries.ChangeEmailPW(req.Context(), database.ChangeEmailPWParams{ID: tknID, HashedPassword: hashed, Email: params.Email})
+	if err != nil {
+		respondWithError(w, 500, "Failed to update user", err)
+		return
+	}
+
+	/* Create and send response body */
+	type responseBody struct {
+		ID         uuid.UUID `json:"id"`
+		Created_at time.Time `json:"created_at"`
+		Updated_at time.Time `json:"updated_at"`
+		Email      string    `json:"email"`
+	}
+
+	res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.UpdatedAt, Email: user.Email})
+	if err != nil {
+		respondWithError(w, 500, "Failed to encode response body", err)
+		return
+	}
+
+	respondWithJSON(w, 200, res)
 }
 
 func (cfg *apiConfig) handlerRefresh(w http.ResponseWriter, req *http.Request) {
