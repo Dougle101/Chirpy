@@ -74,6 +74,7 @@ func main() {
 	ServeMux.HandleFunc("POST /api/refresh", cfg.handlerRefresh)
 	ServeMux.HandleFunc("POST /api/revoke", cfg.handlerRevoke)
 	ServeMux.HandleFunc("PUT /api/users", cfg.handlerUpdateUser)
+	ServeMux.HandleFunc("DELETE /api/chirps/{chirpID}", cfg.handlerChirpDelete)
 	srv := http.Server{Addr: ":8080", Handler: ServeMux}
 	err = srv.ListenAndServe()
 	if err != nil {
@@ -355,6 +356,53 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, req *http.Request
 
 	/* Send successful response (code 201) */
 	respondWithJSON(w, 201, res)
+}
+
+func (cfg *apiConfig) handlerChirpDelete(w http.ResponseWriter, req *http.Request) {
+	/* Confirm chirp ID passed is valid */
+	IDString := req.PathValue("chirpID")
+	chirpID, err := uuid.Parse(IDString)
+	if err != nil {
+		respondWithError(w, 404, "Failed to parse chirp ID", err)
+		return
+	}
+
+	/* Check chirpID belongs to authorization token's user */
+	/* Get token from request */
+	tkn, err := auth.GetBearerToken(req.Header)
+	if err != nil {
+		respondWithError(w, 401, "Failed to validate auth token", err)
+		return
+	}
+
+	/* Get user ID from token */
+	userID, err := auth.ValidateJWT(tkn, cfg.secret)
+	if err != nil {
+		respondWithError(w, 403, "Failed to validate auth token", err)
+		return
+	}
+
+	/* Get chirp from request ID */
+	chirp, err := cfg.queries.ChirpByID(req.Context(), chirpID)
+	if err != nil {
+		respondWithError(w, 404, "Failed to find chirp in database", err)
+		return
+	}
+
+	/* Actual check: Chirp's user ID vs Auth token's ID */
+	if chirp.UserID != userID {
+		respondWithError(w, 403, "Chirp does not belong to user", fmt.Errorf("Chirp user ID does not match token ID"))
+		return
+	}
+
+	/* Matching IDs - Delete the specified chirp from the database */
+	err = cfg.queries.DeleteByID(req.Context(), chirp.ID)
+	if err != nil {
+		respondWithError(w, 500, "Failed to delete chirp", err)
+		return
+	}
+
+	respondWithJSON(w, 204, []byte{})
 }
 
 func (cfg *apiConfig) handlerChirpID(w http.ResponseWriter, req *http.Request) {

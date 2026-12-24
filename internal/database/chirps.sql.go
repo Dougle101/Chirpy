@@ -57,6 +57,15 @@ func (q *Queries) CreateChirp(ctx context.Context, arg CreateChirpParams) (Chirp
 	return i, err
 }
 
+const deleteByID = `-- name: DeleteByID :exec
+DELETE FROM chirps WHERE id = $1
+`
+
+func (q *Queries) DeleteByID(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, deleteByID, id)
+	return err
+}
+
 const getChirps = `-- name: GetChirps :many
 SELECT id, created_at, updated_at, body, user_id FROM chirps ORDER BY created_at
 `

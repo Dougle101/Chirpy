@@ -13,3 +13,6 @@ SELECT * FROM chirps ORDER BY created_at;
 
 -- name: ChirpByID :one
 SELECT * FROM chirps WHERE id = $1;
+
+-- name: DeleteByID :exec
+DELETE FROM chirps WHERE id = $1;
