@@ -75,6 +75,7 @@ func main() {
 	ServeMux.HandleFunc("POST /api/revoke", cfg.handlerRevoke)
 	ServeMux.HandleFunc("PUT /api/users", cfg.handlerUpdateUser)
 	ServeMux.HandleFunc("DELETE /api/chirps/{chirpID}", cfg.handlerChirpDelete)
+	ServeMux.HandleFunc("POST /api/polka/webhooks", cfg.handlerAddRed)
 	srv := http.Server{Addr: ":8080", Handler: ServeMux}
 	err = srv.ListenAndServe()
 	if err != nil {
@@ -86,6 +87,51 @@ func handlerHealthz(wrt http.ResponseWriter, req *http.Request) {
 	wrt.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	wrt.WriteHeader(200)
 	wrt.Write([]byte("OK"))
+}
+
+func (cfg *apiConfig) handlerAddRed(w http.ResponseWriter, req *http.Request) {
+	type parameters struct {
+		Event string `json:"event"`
+		Data  struct {
+			UserID string `json:"user_id"`
+		} `json:"data"`
+	}
+
+	/* Get event type and ID from request */
+	dec := json.NewDecoder(req.Body)
+	params := parameters{}
+
+	err := dec.Decode(&params)
+	if err != nil {
+		respondWithError(w, 400, "Failed to read request body", err)
+		return
+	}
+
+	/* Indicate success and do nothing for irrelevant events */
+	if params.Event != "user.upgraded" {
+		respondEmpty(w, 204)
+		return
+	}
+
+	/* Set is_chirpy_red for specified user */
+	userID, err := uuid.Parse(params.Data.UserID)
+	if err != nil {
+		respondWithError(w, 400, "Could not parse provided user ID", err)
+		return
+	}
+	affected, err := cfg.queries.AddRed(req.Context(), userID)
+	if err != nil {
+		respondWithError(w, 500, "Failed to query database", err)
+		return
+	}
+	/* Check success by number of affected rows */
+	if affected != 1 {
+		respondWithError(w, 404, "User not found", sql.ErrNoRows)
+		return
+	}
+
+	/* Respond with success */
+	respondEmpty(w, 204)
 }
 
 func (cfg *apiConfig) handlerHits(wrt http.ResponseWriter, req *http.Request) {
@@ -148,9 +194,10 @@ func (cfg *apiConfig) handlerUpdateUser(w http.ResponseWriter, req *http.Request
 		Created_at time.Time `json:"created_at"`
 		Updated_at time.Time `json:"updated_at"`
 		Email      string    `json:"email"`
+		Red        bool      `json:"is_chirpy_red"`
 	}
 
-	res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.UpdatedAt, Email: user.Email})
+	res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.UpdatedAt, Email: user.Email, Red: user.IsChirpyRed})
 	if err != nil {
 		respondWithError(w, 500, "Failed to encode response body", err)
 		return
@@ -235,7 +282,7 @@ func (cfg *apiConfig) handlerRevoke(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	respondWithJSON(w, 204, []byte{})
+	respondEmpty(w, 204)
 }
 
 func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, req *http.Request) {
@@ -251,6 +298,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, req *http.Request) {
 		Email        string    `json:"email"`
 		Token        string    `json:"token"`
 		RefreshToken string    `json:"refresh_token"`
+		Red          bool      `json:"is_chirpy_red"`
 	}
 
 	/* Decode request body into params struct */
@@ -293,7 +341,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, req *http.Request) {
 		}
 
 		/* Create the response body for the request; Details of the logged in user without password */
-		res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.CreatedAt, Email: user.Email, Token: token, RefreshToken: refToken})
+		res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.CreatedAt, Email: user.Email, Token: token, RefreshToken: refToken, Red: user.IsChirpyRed})
 		if err != nil {
 			respondWithError(w, 500, "Error encoding response body", err)
 			return
@@ -315,6 +363,7 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, req *http.Request
 		Created_at time.Time `json:"created_at"`
 		Updated_at time.Time `json:"updated_at"`
 		Email      string    `json:"email"`
+		Red        bool      `json:"is_chirpy_red"`
 	}
 
 	/* Decode request body into params struct */
@@ -348,7 +397,7 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, req *http.Request
 	}
 
 	/* Create the response body for the request; Details of the created user without password */
-	res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.CreatedAt, Email: user.Email})
+	res, err := json.Marshal(responseBody{ID: user.ID, Created_at: user.CreatedAt, Updated_at: user.CreatedAt, Email: user.Email, Red: user.IsChirpyRed})
 	if err != nil {
 		respondWithError(w, 500, "Error encoding response body", err)
 		return
@@ -402,7 +451,7 @@ func (cfg *apiConfig) handlerChirpDelete(w http.ResponseWriter, req *http.Reques
 		return
 	}
 
-	respondWithJSON(w, 204, []byte{})
+	respondEmpty(w, 204)
 }
 
 func (cfg *apiConfig) handlerChirpID(w http.ResponseWriter, req *http.Request) {

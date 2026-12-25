@@ -18,6 +18,10 @@ func respondWithJSON(w http.ResponseWriter, code int, payload []byte) {
 	w.Write(payload)
 }
 
+func respondEmpty(w http.ResponseWriter, code int) {
+	w.WriteHeader(code)
+}
+
 func censorChirp(msg string) string {
 	profanities := []string{"kerfuffle", "sharbert", "fornax"}
 	words := strings.Split(msg, " ")
