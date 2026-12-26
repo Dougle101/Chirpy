@@ -23,6 +23,7 @@ type apiConfig struct {
 	queries        *database.Queries
 	platform       string
 	secret         string
+	polka          string
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -60,7 +61,7 @@ func main() {
 	}
 
 	dbQueries := database.New(db)
-	cfg := apiConfig{queries: dbQueries, platform: os.Getenv("PLATFORM"), secret: os.Getenv("SECRET")}
+	cfg := apiConfig{queries: dbQueries, platform: os.Getenv("PLATFORM"), secret: os.Getenv("SECRET"), polka: os.Getenv("POLKA_KEY")}
 	ServeMux := http.NewServeMux()
 	ServeMux.Handle("/app/", cfg.middlewareMetricsInc(http.StripPrefix("/app/", http.FileServer(http.Dir(".")))))
 	ServeMux.HandleFunc("GET /api/healthz", handlerHealthz)
@@ -97,11 +98,23 @@ func (cfg *apiConfig) handlerAddRed(w http.ResponseWriter, req *http.Request) {
 		} `json:"data"`
 	}
 
+	/* Confirm sender is Polka */
+	sender, err := auth.GetAPIKey(req.Header)
+	if err != nil {
+		respondWithError(w, 401, "Missing API key", err)
+		return
+	}
+
+	if sender != cfg.polka {
+		respondWithError(w, 401, "Invalid key", fmt.Errorf("Does not match server's key"))
+		return
+	}
+
 	/* Get event type and ID from request */
 	dec := json.NewDecoder(req.Body)
 	params := parameters{}
 
-	err := dec.Decode(&params)
+	err = dec.Decode(&params)
 	if err != nil {
 		respondWithError(w, 400, "Failed to read request body", err)
 		return

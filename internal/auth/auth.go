@@ -77,3 +77,13 @@ func MakeRefreshToken() string {
 	rand.Read(rando)
 	return hex.EncodeToString(rando)
 }
+
+func GetAPIKey(headers http.Header) (string, error) {
+	authHeader := headers.Get("Authorization")
+	if authHeader == "" {
+		return "", fmt.Errorf("Headers missing authorization")
+	}
+
+	token := strings.TrimPrefix(authHeader, "ApiKey ")
+	return token, nil
+}
